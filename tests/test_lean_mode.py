@@ -2,6 +2,7 @@
 
 import importlib.util
 from pathlib import Path
+import sqlite3
 import sys
 from types import SimpleNamespace
 import unittest
@@ -16,7 +17,8 @@ with patch.dict(sys.modules, {
     'RHRace': SimpleNamespace(RaceStatus=RaceStatus),
     'eventmanager': SimpleNamespace(Evt=MagicMock()),
     'RHUI': SimpleNamespace(UIField=MagicMock(), UIFieldType=MagicMock(), UIFieldSelectOption=MagicMock()),
-    'RHUtils': SimpleNamespace(HEAT_ID_NONE=0),
+    'RHUtils': SimpleNamespace(HEAT_ID_NONE=0, PILOT_ID_NONE=None),
+    'Database': SimpleNamespace(LapSource=MagicMock()),
 }):
     spec.loader.exec_module(plugin)
 
@@ -54,6 +56,43 @@ class LeanModeTests(unittest.TestCase):
                 self.assertEqual(self.connector._lean_mode(), enabled)
                 self.rhapi.ui.broadcast_ui.assert_called_with('settings')
         self.assertEqual(self.rhapi.ui.broadcast_ui.call_count, 2)
+
+    def test_lean_heat_rejects_reassigned_sqlite_id(self):
+        sql = sqlite3.connect(':memory:')
+        self.addCleanup(sql.close)
+        sql.execute('CREATE TABLE heat (id INTEGER PRIMARY KEY, name TEXT)')
+        sql.execute("INSERT INTO heat (name) VALUES ('Heat 1'), ('Heat 2')")
+
+        def add_heat(name):
+            row = sql.execute('INSERT INTO heat (name) VALUES (?)', (name,))
+            return SimpleNamespace(id=row.lastrowid, name=name)
+
+        db = self.rhapi.db
+        db.heat_add.side_effect = add_heat
+        original = self.connector._lean_heat()
+        sql.execute('DELETE FROM heat WHERE id = ?', (original.id,))
+        manual = add_heat('Final')
+        self.assertEqual(manual.id, original.id)
+
+        db.heat_by_id.return_value = manual
+        db.heats = [manual]
+        db.heat_attribute_value.return_value = None
+        self.options['_ts_lean_mode'] = '1'
+        self.connector.race_stage({'p': ['A']})
+
+        self.assertNotEqual(self.rhapi.race.heat, manual.id)
+        db.slots_by_heat.assert_called_once_with(self.rhapi.race.heat)
+        db.heat_alter.assert_called_with(self.rhapi.race.heat, attributes={'trackside_lean_heat': '1'})
+
+    def test_lean_heat_reuses_marked_cached_heat(self):
+        db = self.rhapi.db
+        heat = SimpleNamespace(id=3)
+        db.heat_add.return_value = heat
+        self.connector._lean_heat()
+        db.heat_by_id.return_value = heat
+        db.heat_attribute_value.return_value = '1'
+        self.assertEqual(self.connector._lean_heat().id, heat.id)
+        db.heat_add.assert_called_once()
 
     def test_invalid_payload_does_not_change_option(self):
         self.options['_ts_lean_mode'] = '1'

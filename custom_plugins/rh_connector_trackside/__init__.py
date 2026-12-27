@@ -150,7 +150,8 @@ class TracksideConnector():
         """Fetch (or create once) the single reusable heat used in lean mode."""
         if self._lean_heat_id is not None:
             heat = self._rhapi.db.heat_by_id(self._lean_heat_id)
-            if heat:
+            # SQLite can reuse a deleted heat's ID for an unrelated heat.
+            if heat and self._rhapi.db.heat_attribute_value(heat.id, 'trackside_lean_heat', None) == '1':
                 return heat
             self._lean_heat_id = None
 
