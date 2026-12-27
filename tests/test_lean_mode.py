@@ -16,7 +16,8 @@ with patch.dict(sys.modules, {
     'RHRace': SimpleNamespace(RaceStatus=RaceStatus),
     'eventmanager': SimpleNamespace(Evt=MagicMock()),
     'RHUI': SimpleNamespace(UIField=MagicMock(), UIFieldType=MagicMock(), UIFieldSelectOption=MagicMock()),
-    'RHUtils': SimpleNamespace(HEAT_ID_NONE=0),
+    'RHUtils': SimpleNamespace(HEAT_ID_NONE=0, PILOT_ID_NONE=None),
+    'Database': SimpleNamespace(LapSource=MagicMock()),
 }):
     spec.loader.exec_module(plugin)
 
@@ -37,6 +38,30 @@ class LeanModeTests(unittest.TestCase):
         self.rhapi.ui.socket_listen.assert_any_call('ts_set_lean_mode', self.connector.set_lean_mode)
         option = next(call for call in plugin.UIField.call_args_list if call.args[0] == '_ts_lean_mode')
         self.assertIn('Disables adaptive calibration', option.kwargs['desc'])
+
+    def test_shorter_lineup_clears_unused_slots_on_reused_heat(self):
+        self.options['_ts_lean_mode'] = '1'
+        db = self.rhapi.db
+        db.heats = [SimpleNamespace(id=10)]
+        db.heat_attribute_value.return_value = '1'
+        db.heat_by_id.return_value = db.heats[0]
+        db.pilots = [SimpleNamespace(id=i, callsign=name) for i, name in enumerate('ABC', 1)]
+        db.pilot_attribute_value.return_value = None
+        slots = [SimpleNamespace(id=20 + i, node_index=i, pilot_id=None) for i in range(3)]
+        db.slots_by_heat.return_value = slots
+
+        def apply_updates(updates):
+            for update in updates:
+                slot = next(s for s in slots if s.id == update['slot_id'])
+                slot.pilot_id = update['pilot']
+
+        db.slots_alter_fast.side_effect = apply_updates
+        self.connector.race_stage({'p': ['A', 'B', 'C']})
+        self.assertEqual([s.pilot_id for s in slots], [1, 2, 3])
+
+        self.connector.race_stage({'p': ['C', 'A']})
+        self.assertEqual([s.pilot_id for s in slots], [3, 1, None])
+        db.heat_add.assert_not_called()
 
     def test_get_reads_current_ui_option_and_defaults_off(self):
         self.assertEqual(self.connector.get_lean_mode(), {'lean_mode': False})
