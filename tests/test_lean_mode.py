@@ -16,7 +16,8 @@ with patch.dict(sys.modules, {
     'RHRace': SimpleNamespace(RaceStatus=RaceStatus),
     'eventmanager': SimpleNamespace(Evt=MagicMock()),
     'RHUI': SimpleNamespace(UIField=MagicMock(), UIFieldType=MagicMock(), UIFieldSelectOption=MagicMock()),
-    'RHUtils': SimpleNamespace(HEAT_ID_NONE=0),
+    'RHUtils': SimpleNamespace(HEAT_ID_NONE=0, PILOT_ID_NONE=None),
+    'Database': SimpleNamespace(LapSource=MagicMock()),
 }):
     spec.loader.exec_module(plugin)
 
@@ -89,6 +90,59 @@ class LeanModeTests(unittest.TestCase):
                     self.assertEqual(self.connector.set_lean_mode({'lean_mode': enabled}), {'lean_mode': enabled})
         self.rhapi.db.option_set.assert_not_called()
         self.rhapi.ui.broadcast_ui.assert_not_called()
+
+
+class RaceAbortTests(unittest.TestCase):
+    def setUp(self):
+        self.rhapi = MagicMock()
+        self.rhapi.__ = lambda text: text
+        self.rhapi.db.option.return_value = '0'
+        self.rhapi.db.heat_add.return_value = SimpleNamespace(id=10)
+        self.rhapi.race.status = RaceStatus.READY
+        self.rhapi.race.heat = 42
+        self.connector = plugin.TracksideConnector(self.rhapi)
+
+    def stage(self, pilots):
+        self.connector.race_stage({'race_id': 'race-1', 'p': pilots})
+        self.rhapi.race.status = RaceStatus.STAGING
+
+    def test_abort_without_pilot_sync_preserves_selected_heat(self):
+        self.stage(None)
+        self.connector.race_abort()
+        self.rhapi.race.clear.assert_called_once_with()
+        self.rhapi.db.heat_delete.assert_not_called()
+        self.assertEqual(self.rhapi.race.heat, 42)
+
+    def test_abort_preserves_reusable_lean_heat(self):
+        self.rhapi.db.option.return_value = '1'
+        self.stage(['A'])
+        self.connector.race_abort()
+        self.rhapi.race.clear.assert_called_once_with()
+        self.rhapi.db.heat_delete.assert_not_called()
+        self.assertEqual(self.rhapi.race.heat, 10)
+
+    def test_abort_deletes_temporary_full_mode_heat_only_once(self):
+        self.stage(['A'])
+        self.rhapi.ui.broadcast_heats.reset_mock()
+        self.connector.race_abort()
+        self.rhapi.race.clear.assert_called_once_with()
+        self.assertEqual(self.rhapi.race.heat, plugin.HEAT_ID_NONE)
+        self.rhapi.ui.broadcast_heats.assert_called_once_with()
+        self.rhapi.race.status = RaceStatus.READY
+        self.connector.race_abort()
+        self.rhapi.db.heat_delete.assert_called_once_with(10)
+
+    def test_abort_preserves_different_selected_heat(self):
+        self.stage(['A'])
+        self.rhapi.race.heat = 99
+        self.connector.race_abort()
+        self.rhapi.db.heat_delete.assert_not_called()
+        self.assertEqual(self.rhapi.race.heat, 99)
+
+    def test_idle_abort_leaves_selected_heat_alone(self):
+        self.connector.race_abort()
+        self.rhapi.db.heat_delete.assert_not_called()
+        self.assertEqual(self.rhapi.race.heat, 42)
 
 
 if __name__ == '__main__':

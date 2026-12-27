@@ -19,6 +19,7 @@ class TracksideConnector():
         # FPVTrackSide's race id for the current race, used to tag it once saved (see
         # laps_save()) - only ever written by race_stage(), not cleared on Evt.LAPS_CLEAR.
         self._trackside_race_id = None
+        self._temporary_heat_id = None
         # Sent to FPVTrackSide via server_info() so it can gate version-dependent features.
         self._plugin_version = self._load_plugin_version()
         self._lean_heat_id = None
@@ -186,6 +187,8 @@ class TracksideConnector():
         if self._rhapi.race.status != RaceStatus.READY and not self._rhapi.race.any_laps_recorded:
             self._rhapi.race.clear()
 
+        self._temporary_heat_id = None
+        temporary_heat_id = None
         if arg.get('p'):
             ts_pilot_callsigns = arg.get('p')
             ts_pilot_ids = arg.get('p_id')
@@ -196,8 +199,8 @@ class TracksideConnector():
             if self._lean_mode():
                 self._stage_lean(ts_pilot_callsigns, ts_pilot_ids)
             else:
-                self._stage_full(ts_pilot_callsigns, ts_pilot_ids,
-                                 race_number, round_number, bracket)
+                temporary_heat_id = self._stage_full(
+                    ts_pilot_callsigns, ts_pilot_ids, race_number, round_number, bracket)
 
         start_race_args = {
             'secondary_format': True,
@@ -212,6 +215,7 @@ class TracksideConnector():
         stage_result = self._rhapi.race.stage(start_race_args)
         if stage_result is not False:
             self._trackside_race_id = arg.get('race_id')
+            self._temporary_heat_id = temporary_heat_id
 
     def _stage_lean(self, ts_pilot_callsigns, ts_pilot_ids):
         """Reuse one heat; update its slots in place. No heat/race rows are created."""
@@ -309,6 +313,8 @@ class TracksideConnector():
         self._rhapi.ui.broadcast_heats()
         self._rhapi.ui.broadcast_current_heat()
 
+        return heat.id
+
     def race_lap_recorded(self, args):
         if self.enabled:
             payload = {
@@ -320,6 +326,7 @@ class TracksideConnector():
             self._rhapi.ui.socket_broadcast('ts_lap_data', payload)
 
     def race_stop(self, arg=None):
+        self._temporary_heat_id = None
         # Nothing to stop. RH's stop() would move an idle race from READY to DONE.
         if self._rhapi.race.status == RaceStatus.READY:
             return
@@ -331,12 +338,17 @@ class TracksideConnector():
             self._rhapi.race.save()
 
     def race_abort(self, arg=None):
+        heat_id = self._temporary_heat_id
+        self._temporary_heat_id = None
+        if self._rhapi.race.status == RaceStatus.READY:
+            return
+
         self._rhapi.race.clear()
-        current_heat = self._rhapi.race.heat
-        all_heats = self._rhapi.db.heats
-        self._rhapi.race.heat = HEAT_ID_NONE
-        self._rhapi.db.heat_delete(current_heat)
-        self._rhapi.ui.broadcast_heats()
+        # Only full mode creates a disposable heat. Pilot sync may also be off.
+        if heat_id is not None and self._rhapi.race.heat == heat_id:
+            self._rhapi.race.heat = HEAT_ID_NONE
+            self._rhapi.db.heat_delete(heat_id)
+            self._rhapi.ui.broadcast_heats()
 
     def race_reset(self, arg=None):
         '''FPVTrackSide reset this race, discarding its laps. Unlink the RH races saved for it, so
