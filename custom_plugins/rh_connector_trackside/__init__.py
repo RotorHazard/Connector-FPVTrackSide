@@ -7,7 +7,7 @@ from time import monotonic
 from RHRace import RaceStatus
 from eventmanager import Evt
 from RHUI import UIField, UIFieldType, UIFieldSelectOption
-from RHUtils import HEAT_ID_NONE
+from RHUtils import HEAT_ID_NONE, PILOT_ID_NONE
 from Database import LapSource
 
 logger = logging.getLogger(__name__)
@@ -240,6 +240,11 @@ class TracksideConnector():
                 if slot.node_index == idx:
                     slot_list.append({'slot_id': slot.id, 'pilot': pilot.id})
                     break
+
+        # A shorter lineup leaves trailing seats from the previous race in this heat.
+        for slot in slots:
+            if slot.node_index is not None and slot.node_index >= len(ts_pilot_callsigns):
+                slot_list.append({'slot_id': slot.id, 'pilot': PILOT_ID_NONE})
 
         if slot_list:
             self._rhapi.db.slots_alter_fast(slot_list)
