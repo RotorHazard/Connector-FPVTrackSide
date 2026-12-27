@@ -16,7 +16,8 @@ with patch.dict(sys.modules, {
     'RHRace': SimpleNamespace(RaceStatus=RaceStatus),
     'eventmanager': SimpleNamespace(Evt=MagicMock()),
     'RHUI': SimpleNamespace(UIField=MagicMock(), UIFieldType=MagicMock(), UIFieldSelectOption=MagicMock()),
-    'RHUtils': SimpleNamespace(HEAT_ID_NONE=0),
+    'RHUtils': SimpleNamespace(HEAT_ID_NONE=0, PILOT_ID_NONE=None),
+    'Database': SimpleNamespace(LapSource=MagicMock()),
 }):
     spec.loader.exec_module(plugin)
 

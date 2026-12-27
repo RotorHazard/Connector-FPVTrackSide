@@ -16,17 +16,19 @@ class TracksideConnector():
     def __init__(self, rhapi):
         self._rhapi = rhapi
         self.enabled = False
-        # FPVTrackSide's race id for the current race, used to tag it once saved (see
-        # laps_save()) - only ever written by race_stage(), not cleared on Evt.LAPS_CLEAR.
+        # Only the active, unsaved race owns this FPVTrackSide ID.
         self._trackside_race_id = None
         # Sent to FPVTrackSide via server_info() so it can gate version-dependent features.
         self._plugin_version = self._load_plugin_version()
         self._lean_heat_id = None
 
         self._rhapi.events.on(Evt.RACE_LAP_RECORDED, self.race_lap_recorded)
-        self._rhapi.events.on(Evt.LAPS_SAVE, self.laps_save)
+        # Priorities below 100 run inline. A deferred handler could otherwise
+        # read or erase the next race's ID after race_stage() returns.
+        self._rhapi.events.on(Evt.LAPS_SAVE, self.laps_save, priority=75)
+        self._rhapi.events.on(Evt.LAPS_CLEAR, self.laps_clear, priority=75)
         self._rhapi.events.on(Evt.LAPS_RESAVE, self.laps_resave)
-        self._rhapi.events.on(Evt.RACE_LAPS_REPLACE, self.race_laps_replace)
+        self._rhapi.events.on(Evt.RACE_LAPS_REPLACE, self.race_laps_replace, priority=75)
 
     def _load_plugin_version(self):
         try:
@@ -207,7 +209,7 @@ class TracksideConnector():
         if arg.get('start_time_s'):
             start_race_args['start_time_s'] = arg['start_time_s']
 
-        # Set trackside ID after race.stage() returns, 
+        # Set trackside ID after race.stage() returns,
         # since staging can discard a previous race and clear this field.
         stage_result = self._rhapi.race.stage(start_race_args)
         if stage_result is not False:
@@ -354,11 +356,16 @@ class TracksideConnector():
                 'trackside_race_ID': None
             })
 
+    def laps_clear(self, _args):
+        self._trackside_race_id = None
+
     def laps_save(self, args):
         race_id = args.get('race_id')
-        if race_id and self._trackside_race_id:
-            self._rhapi.db.race_alter(race_id, attributes = {
-                'trackside_race_ID': self._trackside_race_id
+        ts_race_id = self._trackside_race_id
+        if race_id and ts_race_id:
+            self._trackside_race_id = None
+            self._rhapi.db.race_alter(race_id, attributes={
+                'trackside_race_ID': ts_race_id
             })
 
     def laps_resave(self, args):
@@ -497,6 +504,10 @@ class TracksideConnector():
         '''Relay a lap correction made on RH's own (unsaved, in-progress) live race - via its
         native web marshal page - out to FPVTrackSide. Mirror image of race_marshal_update,
         which brings corrections the other way once the race is saved.'''
+        ts_race_id = self._trackside_race_id
+        if not ts_race_id:
+            return False
+
         seat = args.get('seat')
 
         for seat_index, run in enumerate(self._rhapi.race.laps['node_index']):
@@ -522,7 +533,7 @@ class TracksideConnector():
         ts_pilot_id = self._rhapi.db.pilot_attribute_value(pilot_id, 'trackside_pilot_ID', None)
 
         payload = {
-            'race_id': self._trackside_race_id,
+            'race_id': ts_race_id,
             'callsign': callsign,
             'ts_pilot_id': ts_pilot_id,
             'laps': laps
